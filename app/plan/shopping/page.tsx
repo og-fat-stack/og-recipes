@@ -5,20 +5,33 @@ import {
   fmtQty,
   getPlanWithIngredientsForWeek,
 } from "../../../lib/shopping";
-import { parseWeekSel } from "../../../lib/plan";
+import { DAYS, parseWeekSel } from "../../../lib/plan";
+import { berlinWeekdayIndex } from "../../../lib/time";
 import { requireUserId } from "../../../lib/auth";
 import { ShoppingRow } from "./ShoppingRow";
 import { ResetButton } from "./ResetButton";
 import { CopyMarkdownButton } from "./CopyMarkdownButton";
 
+/** Auswahl "nur die nächsten N Tage einkaufen" (null = ganze Woche). */
+const WINDOW_OPTIONS = [null, 2, 3, 4] as const;
+
+function parseDays(v: string | undefined): number | null {
+  const n = Number(v);
+  return (WINDOW_OPTIONS as readonly (number | null)[]).includes(n) && n > 0
+    ? n
+    : null;
+}
+
 export default async function ShoppingPage({
   searchParams,
 }: {
-  searchParams: Promise<{ week?: string }>;
+  searchParams: Promise<{ week?: string; tage?: string }>;
 }) {
   await connection();
   const userId = await requireUserId();
-  const week = parseWeekSel((await searchParams).week);
+  const sp = await searchParams;
+  const week = parseWeekSel(sp.week);
+  const days = parseDays(sp.tage);
   const planHref = week === "next" ? "/plan?week=next" : "/plan";
   const plan = await getPlanWithIngredientsForWeek(userId, week);
 
@@ -47,7 +60,26 @@ export default async function ShoppingPage({
     );
   }
 
-  const items = buildShoppingList(plan);
+  // Teil-Einkauf: ab heute (laufende Woche) bzw. ab Montag (nächste Woche).
+  const fromDay = week === "this" ? berlinWeekdayIndex() : 0;
+  const items = buildShoppingList(
+    plan,
+    days ? { fromDay, days } : undefined,
+  );
+  const lastDay = days ? Math.min(fromDay + days - 1, 6) : 6;
+  const windowLabel = days
+    ? fromDay === lastDay
+      ? DAYS[fromDay]
+      : `${DAYS[fromDay]}–${DAYS[lastDay]}`
+    : null;
+
+  const tabHref = (n: number | null) => {
+    const q = new URLSearchParams();
+    if (week === "next") q.set("week", "next");
+    if (n) q.set("tage", String(n));
+    const qs = q.toString();
+    return qs ? `/plan/shopping?${qs}` : "/plan/shopping";
+  };
 
   const checkedKeys = new Set(
     plan.shoppingState.filter((s) => s.checked).map((s) => s.itemKey),
@@ -56,7 +88,7 @@ export default async function ShoppingPage({
   const done = items.filter((i) => checkedKeys.has(i.itemKey)).length;
 
   const markdown =
-    `# Einkaufsliste\n\n` +
+    `# Einkaufsliste${windowLabel ? ` (${windowLabel})` : ""}\n\n` +
     items
       .filter((it) => !checkedKeys.has(it.itemKey))
       .map((it) => {
@@ -77,8 +109,10 @@ export default async function ShoppingPage({
             Einkaufsliste
           </h1>
           <p className="mt-1 text-sm text-ink-muted">
-            {done} von {total} erledigt · aus {new Set(plan.meals.map((m) => m.recipeId)).size}{" "}
-            Rezepten der Woche
+            {done} von {total} erledigt
+            {windowLabel
+              ? ` · Zutaten für ${windowLabel}, Mengen bis ${DAYS[6]} (bis dahin nichts nachkaufen)`
+              : ` · aus ${new Set(plan.meals.map((m) => m.recipeId)).size} Rezepten der Woche`}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -87,9 +121,28 @@ export default async function ShoppingPage({
         </div>
       </header>
 
+      <div className="inline-flex rounded-full border border-line p-1">
+        {WINDOW_OPTIONS.map((n) => (
+          <Link
+            key={n ?? "all"}
+            href={tabHref(n)}
+            className={
+              "rounded-full px-4 py-1.5 text-sm font-medium transition-colors " +
+              (n === days
+                ? "bg-contrast text-on-contrast"
+                : "text-ink-muted hover:text-ink")
+            }
+          >
+            {n ? `${n} Tage` : "Ganze Woche"}
+          </Link>
+        ))}
+      </div>
+
       {items.length === 0 ? (
         <p className="text-sm text-ink-subtle">
-          Keine Zutaten in den Rezepten dieser Woche.
+          {days
+            ? "Keine Zutaten in diesem Zeitraum."
+            : "Keine Zutaten in den Rezepten dieser Woche."}
         </p>
       ) : (
         <ul className="divide-y divide-line rounded-card border border-line">

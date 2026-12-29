@@ -266,10 +266,13 @@ type PlanWithMeals = NonNullable<
   Awaited<ReturnType<typeof getCurrentPlanWithIngredients>>
 >;
 
-export function buildShoppingList(plan: PlanWithMeals): ShoppingItem[] {
-  // Count how many portions of each recipe the plan needs.
+type PlanMeal = PlanWithMeals["meals"][number];
+
+/** Fasst die Zutaten aller übergebenen Mahlzeiten zu einer Liste zusammen. */
+function accumulateItems(meals: PlanMeal[]): Map<string, ShoppingItem> {
+  // Count how many portions of each recipe the meals need.
   const neededPortionsByRecipe = new Map<number, number>();
-  for (const m of plan.meals) {
+  for (const m of meals) {
     neededPortionsByRecipe.set(
       m.recipeId,
       (neededPortionsByRecipe.get(m.recipeId) ?? 0) + m.portionsFromBatch,
@@ -278,9 +281,9 @@ export function buildShoppingList(plan: PlanWithMeals): ShoppingItem[] {
 
   const acc = new Map<string, ShoppingItem>();
 
-  // Unique recipes in the plan.
-  const uniqueRecipes = new Map<number, (typeof plan.meals)[number]["recipe"]>();
-  for (const m of plan.meals) uniqueRecipes.set(m.recipeId, m.recipe);
+  // Unique recipes in the meals.
+  const uniqueRecipes = new Map<number, PlanMeal["recipe"]>();
+  for (const m of meals) uniqueRecipes.set(m.recipeId, m.recipe);
 
   for (const recipe of uniqueRecipes.values()) {
     const needed = neededPortionsByRecipe.get(recipe.id) ?? 0;
@@ -314,6 +317,38 @@ export function buildShoppingList(plan: PlanWithMeals): ShoppingItem[] {
         });
       }
     }
+  }
+
+  return acc;
+}
+
+/** Zeitfenster für den Teil-Einkauf: `days` Tage ab `fromDay` (0 = Mo … 6 = So). */
+export type ShoppingWindow = { fromDay: number; days: number };
+
+/**
+ * Einkaufsliste für den Plan. Ohne `window` die ganze Woche.
+ *
+ * Mit `window` (Einkauf nur für die nächsten Tage, damit man weniger
+ * schleppt): Auf die Liste kommt nur, was im Fenster vorkommt — aber in der
+ * Menge, die ab Fensterbeginn bis Wochenende gebraucht wird. Brauchst du im
+ * Fenster 100 g einer Zutat und danach noch 150 g, steht 250 g auf der Liste.
+ * Zutaten, die erst nach dem Fenster vorkommen, fehlen (eigener Einkauf später).
+ */
+export function buildShoppingList(
+  plan: PlanWithMeals,
+  window?: ShoppingWindow,
+): ShoppingItem[] {
+  let acc: Map<string, ShoppingItem>;
+  if (window) {
+    const { fromDay, days } = window;
+    const toDay = fromDay + days - 1;
+    const rest = accumulateItems(plan.meals.filter((m) => m.day >= fromDay));
+    const inWindow = accumulateItems(
+      plan.meals.filter((m) => m.day >= fromDay && m.day <= toDay),
+    );
+    acc = new Map(Array.from(rest).filter(([key]) => inWindow.has(key)));
+  } else {
+    acc = accumulateItems(plan.meals);
   }
 
   return Array.from(acc.values()).sort((a, b) =>
